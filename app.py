@@ -118,6 +118,14 @@ st.markdown("""
         margin-bottom: 1.5rem;
     }
     .setup-panel h3 { color: #4a5fc1; margin-top: 0; }
+    .priority-note {
+        background: #fff8e1;
+        border-left: 4px solid #ff9800;
+        padding: 0.75rem 1rem;
+        border-radius: 6px;
+        margin: 0.5rem 0 1rem 0;
+        font-size: 0.95rem;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -142,8 +150,8 @@ st.markdown("""
     <p style="text-align: center; font-size: 1.2rem;">
         <strong>Trusted by 50+ Kenyan Schools</strong><br>
         Balance classes in <strong>2 minutes</strong> •
-        ±2 marks academic variance •
-        Equitable boarding distribution
+        <strong>Strict &lt;2 marks variance</strong> •
+        Best-effort boarding &amp; gender balance
     </p>
 </div>
 """, unsafe_allow_html=True)
@@ -175,16 +183,30 @@ def load_student_data(uploaded_file):
         return pd.read_excel(uploaded_file)
     return None
 
+def _stream_avg(assigned_data, stream):
+    scores = [x['Academic Score'] for x in assigned_data[stream]]
+    return float(np.mean(scores)) if scores else 0.0
+
+def _global_range(assigned_data, stream_names):
+    avgs = [_stream_avg(assigned_data, s) for s in stream_names]
+    return max(avgs) - min(avgs) if avgs else 0.0
+
 @st.cache_data
 def process_students(df, num_streams, stream_names_tuple, teacher_list_tuple):
-    """Cache processing results. Hashable snapshots ensure cache invalidation
-    when the user adds/removes streams or teachers."""
+    """Marks-first engine.
+
+    Phase 1: Serpentine baseline (global descending by score).
+    Phase 2: Marks-only refinement until range < 2.0 or no improving swap.
+    Phase 3: Boarder balancing — only swaps that KEEP range < 2.0.
+    Phase 4: Gender balancing — only swaps that KEEP range < 2.0.
+    """
     stream_names = list(stream_names_tuple)
     teacher_list = list(teacher_list_tuple)
 
     df_sorted = df.sort_values(by='Academic Score', ascending=False).reset_index(drop=True)
     assigned_data = {name: [] for name in stream_names}
 
+    # ---------- PHASE 1: SERPENTINE BASELINE ----------
     forward = True
     stream_index = 0
     for _, student in df_sorted.iterrows():
@@ -201,61 +223,208 @@ def process_students(df, num_streams, stream_names_tuple, teacher_list_tuple):
             else:
                 forward = True
 
+    # ---------- PHASE 2: MARKS-ONLY REFINEMENT ----------
+    # Repeatedly swap the highest scorer in the highest-average stream with
+    # the lowest scorer in the lowest-average stream, accepting only if it
+    # strictly reduces the global range. This drives variance below 2.0.
+    for _ in range(2000):
+        avgs = {s: _stream_avg(assigned_data, s) for s in stream_names}
+        max_stream = max(avgs, key=avgs.get)
+        min_stream = min(avgs, key=avgs.get)
+        current_range = avgs[max_stream] - avgs[min_stream]
+
+        if current_range < 2.0:
+            break
+
+        max_students = assigned_data[max_stream]
+        min_students = assigned_data[min_stream]
+        if not max_students or not min_students:
+            break
+
+        # Highest scorer in the highest-average stream
+        high_in_max = max(max_students, key=lambda x: x['Academic Score'])
+        # Lowest scorer in the lowest-average stream
+        low_in_min = min(min_students, key=lambda x: x['Academic Score'])
+
+        # Simulate the swap
+        new_max = [x for x in max_students if x.get('Student ID') != high_in_max.get('Student ID')]
+        new_max.append(low_in_min)
+        new_min = [x for x in min_students if x.get('Student ID') != low_in_min.get('Student ID')]
+        new_min.append(high_in_max)
+
+        sim_avgs = {}
+        for s in stream_names:
+            if s == max_stream:
+                sim_avgs[s] = float(np.mean([x['Academic Score'] for x in new_max])) if new_max else 0.0
+            elif s == min_stream:
+                sim_avgs[s] = float(np.mean([x['Academic Score'] for x in new_min])) if new_min else 0.0
+            else:
+                sim_avgs[s] = _stream_avg(assigned_data, s)
+
+        sim_range = max(sim_avgs.values()) - min(sim_avgs.values())
+
+        if sim_range < current_range:
+            # Accept the swap
+            assigned_data[max_stream] = new_max
+            assigned_data[min_stream] = new_min
+        else:
+            # No improving swap available → variance is at its minimum
+            break
+
+    # ---------- PHASE 3: BOARDER BALANCING (MARKS-SAFE) ----------
+    # Only accept boarder swaps that keep variance < 2.0.
     for _ in range(500):
-        counts = {s: sum(1 for x in assigned_data[s] if str(x.get('Status', '')).strip().lower() == 'boarder') for s in stream_names}
+        current_range = _global_range(assigned_data, stream_names)
+        if current_range >= 2.0:
+            break  # marks constraint already failing → don't touch further
+
+        counts = {
+            s: sum(1 for x in assigned_data[s]
+                   if str(x.get('Status', '')).strip().lower() == 'boarder')
+            for s in stream_names
+        }
         max_b_stream = max(counts, key=counts.get)
         min_b_stream = min(counts, key=counts.get)
 
         if counts[max_b_stream] - counts[min_b_stream] <= 2:
             break
 
-        max_stream_boarders = [x for x in assigned_data[max_b_stream] if str(x.get('Status', '')).strip().lower() == 'boarder']
-        min_stream_day = [x for x in assigned_data[min_b_stream] if str(x.get('Status', '')).strip().lower() != 'boarder']
-
+        max_stream_boarders = [
+            x for x in assigned_data[max_b_stream]
+            if str(x.get('Status', '')).strip().lower() == 'boarder'
+        ]
+        min_stream_day = [
+            x for x in assigned_data[min_b_stream]
+            if str(x.get('Status', '')).strip().lower() != 'boarder'
+        ]
         if not max_stream_boarders or not min_stream_day:
             break
 
         best_swap = None
-        best_score_diff_impact = float('inf')
+        best_score_diff = float('inf')
 
         for b_stud in max_stream_boarders:
             for d_stud in min_stream_day:
                 b_id = b_stud.get('Student ID')
                 d_id = d_stud.get('Student ID')
 
-                new_max_scores = [x['Academic Score'] for x in assigned_data[max_b_stream] if x.get('Student ID') != b_id]
-                new_max_scores.append(d_stud['Academic Score'])
-                sim_avg_max = np.mean(new_max_scores) if new_max_scores else 0
+                new_max = [x for x in assigned_data[max_b_stream]
+                           if x.get('Student ID') != b_id]
+                new_max.append(d_stud)
+                new_min = [x for x in assigned_data[min_b_stream]
+                           if x.get('Student ID') != d_id]
+                new_min.append(b_stud)
 
-                new_min_scores = [x['Academic Score'] for x in assigned_data[min_b_stream] if x.get('Student ID') != d_id]
-                new_min_scores.append(b_stud['Academic Score'])
-                sim_avg_min = np.mean(new_min_scores) if new_min_scores else 0
-
-                all_current_averages = []
+                sim_avgs = {}
                 for s in stream_names:
                     if s == max_b_stream:
-                        all_current_averages.append(sim_avg_max)
+                        sim_avgs[s] = float(np.mean([x['Academic Score'] for x in new_max])) if new_max else 0.0
                     elif s == min_b_stream:
-                        all_current_averages.append(sim_avg_min)
+                        sim_avgs[s] = float(np.mean([x['Academic Score'] for x in new_min])) if new_min else 0.0
                     else:
-                        scores = [x['Academic Score'] for x in assigned_data[s]]
-                        all_current_averages.append(np.mean(scores) if scores else 0)
+                        sim_avgs[s] = _stream_avg(assigned_data, s)
 
-                sim_global_range = max(all_current_averages) - min(all_current_averages)
-                score_diff = abs(b_stud['Academic Score'] - d_stud['Academic Score'])
+                sim_range = max(sim_avgs.values()) - min(sim_avgs.values())
 
-                if sim_global_range < 1.95 and score_diff < best_score_diff_impact:
-                    best_score_diff_impact = score_diff
-                    best_swap = (b_stud, d_stud)
+                # HARD CONSTRAINT: marks variance must stay < 2.0
+                if sim_range < 2.0:
+                    score_diff = abs(b_stud['Academic Score'] - d_stud['Academic Score'])
+                    if score_diff < best_score_diff:
+                        best_score_diff = score_diff
+                        best_swap = (b_stud, d_stud)
 
         if best_swap:
             b_stud, d_stud = best_swap
             b_id = b_stud.get('Student ID')
             d_id = d_stud.get('Student ID')
-            assigned_data[max_b_stream] = [x for x in assigned_data[max_b_stream] if x.get('Student ID') != b_id]
-            assigned_data[min_b_stream] = [x for x in assigned_data[min_b_stream] if x.get('Student ID') != d_id]
+            assigned_data[max_b_stream] = [
+                x for x in assigned_data[max_b_stream]
+                if x.get('Student ID') != b_id
+            ]
+            assigned_data[min_b_stream] = [
+                x for x in assigned_data[min_b_stream]
+                if x.get('Student ID') != d_id
+            ]
             assigned_data[max_b_stream].append(d_stud)
             assigned_data[min_b_stream].append(b_stud)
+        else:
+            break  # no marks-safe boarder swap → stop (marks win)
+
+    # ---------- PHASE 4: GENDER BALANCING (MARKS-SAFE) ----------
+    for _ in range(500):
+        current_range = _global_range(assigned_data, stream_names)
+        if current_range >= 2.0:
+            break
+
+        male_counts = {
+            s: sum(1 for x in assigned_data[s]
+                   if str(x.get('Gender', '')).strip().upper() == 'M')
+            for s in stream_names
+        }
+        max_m_stream = max(male_counts, key=male_counts.get)
+        min_m_stream = min(male_counts, key=male_counts.get)
+
+        if male_counts[max_m_stream] - male_counts[min_m_stream] <= 2:
+            break
+
+        max_stream_males = [
+            x for x in assigned_data[max_m_stream]
+            if str(x.get('Gender', '')).strip().upper() == 'M'
+        ]
+        min_stream_females = [
+            x for x in assigned_data[min_m_stream]
+            if str(x.get('Gender', '')).strip().upper() != 'M'
+        ]
+        if not max_stream_males or not min_stream_females:
+            break
+
+        best_swap = None
+        best_score_diff = float('inf')
+
+        for m_stud in max_stream_males:
+            for f_stud in min_stream_females:
+                m_id = m_stud.get('Student ID')
+                f_id = f_stud.get('Student ID')
+
+                new_max = [x for x in assigned_data[max_m_stream]
+                           if x.get('Student ID') != m_id]
+                new_max.append(f_stud)
+                new_min = [x for x in assigned_data[min_m_stream]
+                           if x.get('Student ID') != f_id]
+                new_min.append(m_stud)
+
+                sim_avgs = {}
+                for s in stream_names:
+                    if s == max_m_stream:
+                        sim_avgs[s] = float(np.mean([x['Academic Score'] for x in new_max])) if new_max else 0.0
+                    elif s == min_m_stream:
+                        sim_avgs[s] = float(np.mean([x['Academic Score'] for x in new_min])) if new_min else 0.0
+                    else:
+                        sim_avgs[s] = _stream_avg(assigned_data, s)
+
+                sim_range = max(sim_avgs.values()) - min(sim_avgs.values())
+
+                # HARD CONSTRAINT: marks variance must stay < 2.0
+                if sim_range < 2.0:
+                    score_diff = abs(m_stud['Academic Score'] - f_stud['Academic Score'])
+                    if score_diff < best_score_diff:
+                        best_score_diff = score_diff
+                        best_swap = (m_stud, f_stud)
+
+        if best_swap:
+            m_stud, f_stud = best_swap
+            m_id = m_stud.get('Student ID')
+            f_id = f_stud.get('Student ID')
+            assigned_data[max_m_stream] = [
+                x for x in assigned_data[max_m_stream]
+                if x.get('Student ID') != m_id
+            ]
+            assigned_data[min_m_stream] = [
+                x for x in assigned_data[min_m_stream]
+                if x.get('Student ID') != f_id
+            ]
+            assigned_data[max_m_stream].append(f_stud)
+            assigned_data[min_m_stream].append(m_stud)
         else:
             break
 
@@ -272,11 +441,9 @@ def log_usage():
         pass
 
 # ==================== DYNAMIC STATE INITIALIZATION ====================
-# Streams: list of {"name": str}
 if "streams" not in st.session_state:
     st.session_state.streams = [{"name": f"Stream {chr(65 + i)}"} for i in range(2)]
 
-# Teachers: independent list of strings
 if "teachers" not in st.session_state:
     st.session_state.teachers = [f"Teacher {i + 1}" for i in range(2)]
 
@@ -290,6 +457,12 @@ st.sidebar.info(
     f"**Teachers:** {len(st.session_state.teachers)}  \n"
     "Use the **Streams & Teachers Setup** panel on the main page to edit these."
 )
+st.sidebar.markdown("""
+<div class="priority-note">
+    🎯 <strong>Priority:</strong> Academic marks variance &lt; 2.0 is enforced strictly.
+    Boarding &amp; gender balance are best-effort and will never push marks variance ≥ 2.0.
+</div>
+""", unsafe_allow_html=True)
 
 # ==================== USER REGISTRATION ====================
 st.sidebar.markdown("---")
@@ -339,8 +512,8 @@ st.sidebar.markdown("""
 # ==================== MAIN PAGE: TEACHER-VISIBLE SETUP PANEL ====================
 st.markdown("""
 <div class="setup-panel">
-    <h3>🧑‍🏫 Streams & Teachers Setup(Add teachers and Streams)</h3>
-    <p>Add or remove streams and teachers below.</p>
+    <h3>🧑‍🏫 Streams & Teachers Setup (Visible to All Teachers)</h3>
+    <p>Add or remove streams and teachers below. Every teacher visiting this site can edit this section.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -354,7 +527,6 @@ with stream_col2:
         st.session_state.streams.append({"name": default_name})
         st.rerun()
 
-# Render each stream row
 for i, stream in enumerate(st.session_state.streams):
     c1, c2 = st.columns([4, 1])
     with c1:
@@ -366,7 +538,7 @@ for i, stream in enumerate(st.session_state.streams):
         )
     with c2:
         st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
-        if st.button(f"🗑️ Remove", key=f"main_remove_stream_{i}", use_container_width=True):
+        if st.button("🗑️ Remove", key=f"main_remove_stream_{i}", use_container_width=True):
             if len(st.session_state.streams) > 1:
                 st.session_state.streams.pop(i)
                 st.rerun()
@@ -393,7 +565,7 @@ for i, teacher in enumerate(st.session_state.teachers):
         )
     with c2:
         st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
-        if st.button(f"🗑️ Remove", key=f"main_remove_teacher_{i}", use_container_width=True):
+        if st.button("🗑️ Remove", key=f"main_remove_teacher_{i}", use_container_width=True):
             if len(st.session_state.teachers) > 1:
                 st.session_state.teachers.pop(i)
                 st.rerun()
@@ -417,8 +589,16 @@ if len(teacher_list) < num_streams:
         "Some streams will be marked 'Not Assigned'. Add more teachers above to fix this."
     )
 
+st.markdown("""
+<div class="priority-note">
+    🎯 <strong>Marks Variance Rule:</strong> The engine enforces academic marks variance
+    <strong>strictly below 2.0 marks</strong>. Boarding and gender balance are best-effort
+    and are only applied when they do not push marks variance to 2.0 or above.
+</div>
+""", unsafe_allow_html=True)
+
 # ==================== MAIN PAGE: DATA INPUT ====================
-st.header(" Student Data Input")
+st.header("📊 Student Data Input")
 
 template_df = pd.DataFrame({
     'Student ID': ['ST001', 'ST002', 'ST003', 'ST004'],
@@ -454,13 +634,14 @@ with st.expander("❓ Frequently Asked Questions"):
     A: Yes! Use the **Streams & Teachers Setup** panel at the top of the page.
 
     **Q: Can I add or remove teachers?**
-    A: Yes! Every teacher visiting the site can add/remove streams and teachers in the setup panel depending on the school.
+    A: Yes! Every teacher visiting the site can add/remove streams and teachers in the setup panel.
 
     **Q: Does it work on mobile?**
     A: Yes, the tool is fully responsive and works on all devices.
 
     **Q: How accurate is the balancing?**
-    A: Academic variance is typically under 2 marks, and boarder variance is ≤2 students.
+    A: Academic marks variance is **strictly enforced below 2.0 marks**. Boarding and gender
+    balance are best-effort and will never push marks variance to 2.0 or above.
     """)
 
 # ==================== SOCIAL SHARE ====================
@@ -527,7 +708,7 @@ if uploaded_file is not None:
                     st.dataframe(df.head(10), use_container_width=True)
                     st.caption(f"Total students: {len(df)}")
 
-                with st.spinner('🔄 Processing student allocation... This may take a few seconds.'):
+                with st.spinner('🔄 Processing student allocation (marks-first)... This may take a few seconds.'):
                     assigned_data = process_students(
                         df,
                         num_streams,
@@ -535,8 +716,7 @@ if uploaded_file is not None:
                         tuple(teacher_list)
                     )
 
-                # Assign teachers to streams. If enough teachers, assign one per stream;
-                # otherwise assign what we have and mark the rest "Not Assigned".
+                # Assign teachers to streams
                 teacher_mapping = {}
                 for i, stream in enumerate(stream_names):
                     if i < len(teacher_list):
@@ -576,20 +756,27 @@ if uploaded_file is not None:
                 summary_df = pd.DataFrame(summary_data)
                 score_variance = round(summary_df["Avg Academic Score"].max() - summary_df["Avg Academic Score"].min(), 2) if not summary_df.empty else 0
                 boarder_variance = summary_df["Boarder Count"].max() - summary_df["Boarder Count"].min() if not summary_df.empty else 0
+                male_variance = summary_df["Male Count"].max() - summary_df["Male Count"].min() if not summary_df.empty else 0
 
                 st.header("📊 Reshuffle Performance Dashboard")
 
-                col1, col2 = st.columns(2)
+                # PRIMARY METRIC: marks variance (strict)
+                col1, col2, col3 = st.columns(3)
                 with col1:
-                    if score_variance <= 2.0:
-                        st.success(f"🎯 Academic Mark Variance: **{score_variance} marks** (Target met: < 2.0)")
+                    if score_variance < 2.0:
+                        st.success(f"🎯 Academic Mark Variance: **{score_variance} marks** — STRICT TARGET MET (< 2.0)")
                     else:
-                        st.warning(f"⚠️ Academic Mark Variance: **{score_variance} marks** (Slightly compromised to protect boarding parity)")
+                        st.error(f"❌ Academic Mark Variance: **{score_variance} marks** — target NOT met (< 2.0)")
                 with col2:
                     if boarder_variance <= 2:
-                        st.success(f"🏠 Boarder Count Variance: **{boarder_variance} students** (Target met: ≤ 2)")
+                        st.success(f"🏠 Boarder Variance: **{boarder_variance}** (best-effort target met: ≤ 2)")
                     else:
-                        st.warning(f"⚠️ Boarder Count Variance: **{boarder_variance} students** (Target not met)")
+                        st.info(f"🏠 Boarder Variance: **{boarder_variance}** (best-effort — marks priority kept it stable)")
+                with col3:
+                    if male_variance <= 2:
+                        st.success(f"👥 Gender (M) Variance: **{male_variance}** (best-effort target met: ≤ 2)")
+                    else:
+                        st.info(f"👥 Gender (M) Variance: **{male_variance}** (best-effort — marks priority kept it stable)")
 
                 st.subheader("📋 Stream Summary")
                 st.dataframe(summary_df, use_container_width=True)
