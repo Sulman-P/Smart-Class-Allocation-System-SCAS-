@@ -339,8 +339,8 @@ st.sidebar.markdown("""
 # ==================== MAIN PAGE: TEACHER-VISIBLE SETUP PANEL ====================
 st.markdown("""
 <div class="setup-panel">
-    <h3>🧑‍🏫 Streams & Teachers Setup (Visible to All Teachers)</h3>
-    <p>Add or remove streams and teachers below. Every teacher visiting this site can edit this section.</p>
+    <h3>🧑‍🏫 Streams & Teachers Setup(Add teachers and Streams)</h3>
+    <p>Add or remove streams and teachers below.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -418,7 +418,7 @@ if len(teacher_list) < num_streams:
     )
 
 # ==================== MAIN PAGE: DATA INPUT ====================
-st.header("📊 Student Data Input")
+st.header(" Student Data Input")
 
 template_df = pd.DataFrame({
     'Student ID': ['ST001', 'ST002', 'ST003', 'ST004'],
@@ -454,7 +454,7 @@ with st.expander("❓ Frequently Asked Questions"):
     A: Yes! Use the **Streams & Teachers Setup** panel at the top of the page.
 
     **Q: Can I add or remove teachers?**
-    A: Yes! Every teacher visiting the site can add/remove streams and teachers in the setup panel.
+    A: Yes! Every teacher visiting the site can add/remove streams and teachers in the setup panel depending on the school.
 
     **Q: Does it work on mobile?**
     A: Yes, the tool is fully responsive and works on all devices.
