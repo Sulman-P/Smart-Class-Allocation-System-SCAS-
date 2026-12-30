@@ -649,7 +649,7 @@ if uploaded_file is not None:
 st.markdown("---")
 st.markdown("""
 <div style="text-align: center; color: #666; padding: 20px;">
-    <p>© 2026 KenyaVault - Kenyavault Student Reshuffling System</p>
+    <p>© 2027 KenyaVault - Kenyavault Student Reshuffling System</p>
     <p style="font-size: 0.9rem;">Built with ❤️ for Kenyan Schools</p>
 </div>
 """, unsafe_allow_html=True)
