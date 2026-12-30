@@ -110,6 +110,14 @@ st.markdown("""
     .twitter { background: #1DA1F2; color: white; }
     .facebook { background: #1877F2; color: white; }
     .whatsapp { background: #25D366; color: white; }
+    .setup-panel {
+        background: #f0f7ff;
+        border: 2px solid #667eea;
+        border-radius: 12px;
+        padding: 1.5rem;
+        margin-bottom: 1.5rem;
+    }
+    .setup-panel h3 { color: #4a5fc1; margin-top: 0; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -169,10 +177,8 @@ def load_student_data(uploaded_file):
 
 @st.cache_data
 def process_students(df, num_streams, stream_names_tuple, teacher_list_tuple):
-    """Cache processing results.
-    NOTE: stream_names_tuple and teacher_list_tuple are hashable snapshots of the
-    current dynamic lists, so the cache invalidates automatically when the user
-    adds/removes streams or teachers."""
+    """Cache processing results. Hashable snapshots ensure cache invalidation
+    when the user adds/removes streams or teachers."""
     stream_names = list(stream_names_tuple)
     teacher_list = list(teacher_list_tuple)
 
@@ -266,91 +272,42 @@ def log_usage():
         pass
 
 # ==================== DYNAMIC STATE INITIALIZATION ====================
-# Streams: list of dicts {"name": str, "teacher": str}
+# Streams: list of {"name": str}
 if "streams" not in st.session_state:
-    st.session_state.streams = [
-        {"name": f"Stream {chr(65 + i)}", "teacher": f"Teacher {i + 1}"}
-        for i in range(2)
-    ]
+    st.session_state.streams = [{"name": f"Stream {chr(65 + i)}"} for i in range(2)]
 
-# ==================== SIDEBAR: SYSTEM CONFIGURATION ====================
+# Teachers: independent list of strings
+if "teachers" not in st.session_state:
+    st.session_state.teachers = [f"Teacher {i + 1}" for i in range(2)]
+
+# ==================== SIDEBAR (COMPACT SYNC) ====================
 st.sidebar.header("⚙️ System Configuration")
-
 grade_level = st.sidebar.text_input("Target Grade / Level", value="Form 1", help="e.g., Form 1, Grade 9")
 
-# --- DYNAMIC STREAM / TEACHER MANAGER ---
-st.sidebar.subheader("📋 Streams & Class Teachers")
-st.sidebar.caption("Add or remove streams. Each stream has its own class teacher.")
-
-# Add / Remove controls
-col_add, col_remove = st.sidebar.columns(2)
-with col_add:
-    if st.button("➕ Add Stream", use_container_width=True):
-        idx = len(st.session_state.streams)
-        default_name = f"Stream {chr(65 + (idx % 26)) if idx < 26 else idx + 1}"
-        st.session_state.streams.append({"name": default_name, "teacher": f"Teacher {idx + 1}"})
-        st.rerun()
-with col_remove:
-    if st.button("➖ Remove Stream", use_container_width=True):
-        if len(st.session_state.streams) > 1:
-            st.session_state.streams.pop()
-            st.rerun()
-        else:
-            st.sidebar.warning("At least 1 stream is required.")
-
-# Render editable rows
-for i, stream in enumerate(st.session_state.streams):
-    st.sidebar.markdown(f"**Stream {i + 1}**")
-    c1, c2 = st.sidebar.columns(2)
-    with c1:
-        stream["name"] = st.text_input(
-            f"Stream name {i + 1}",
-            value=stream["name"],
-            key=f"stream_name_{i}",
-            label_visibility="collapsed",
-            placeholder="Stream name"
-        )
-    with c2:
-        stream["teacher"] = st.text_input(
-            f"Teacher {i + 1}",
-            value=stream["teacher"],
-            key=f"teacher_{i}",
-            label_visibility="collapsed",
-            placeholder="Class teacher"
-        )
-
-# Build live lists from session state
-stream_names = [s["name"].strip() for s in st.session_state.streams if s["name"].strip()]
-teacher_list = [s["teacher"].strip() for s in st.session_state.streams if s["teacher"].strip()]
-num_streams = len(stream_names)
-
-st.sidebar.info(f"📊 **{num_streams}** stream(s) configured • **{len(teacher_list)}** teacher(s) assigned")
-
-# Validate uniqueness of stream names
-if len(set(stream_names)) != len(stream_names):
-    st.sidebar.error("⚠️ Stream names must be unique.")
+st.sidebar.markdown("---")
+st.sidebar.info(
+    f"**Streams:** {len(st.session_state.streams)}  \n"
+    f"**Teachers:** {len(st.session_state.teachers)}  \n"
+    "Use the **Streams & Teachers Setup** panel on the main page to edit these."
+)
 
 # ==================== USER REGISTRATION ====================
 st.sidebar.markdown("---")
 st.sidebar.header("📧 Get Updates")
-
 with st.sidebar:
     with st.form("user_registration"):
         user_name = st.text_input("Your Name")
         user_email = st.text_input("Email Address")
         school_name = st.text_input("School Name (Optional)")
         submit_btn = st.form_submit_button("Subscribe")
-
         if submit_btn and user_email:
             try:
                 data_dir = 'data'
                 if not os.path.exists(data_dir):
                     os.makedirs(data_dir)
                 new_user = pd.DataFrame({
-                    'Name': [user_name],
-                    'Email': [user_email],
-                    'School': [school_name],
-                    'Date': [pd.Timestamp.now()]
+                    'Name': [user_name], 'Email': [user_email],
+                    'School': [school_name], 'Date': [pd.Timestamp.now()]
                 })
                 csv_path = os.path.join(data_dir, 'subscribers.csv')
                 try:
@@ -378,6 +335,87 @@ st.sidebar.markdown("""
 📞 Call: 0768 515 494
 📧 Email: adminnexalearn@gmail.com
 """)
+
+# ==================== MAIN PAGE: TEACHER-VISIBLE SETUP PANEL ====================
+st.markdown("""
+<div class="setup-panel">
+    <h3>🧑‍🏫 Streams & Teachers Setup (Visible to All Teachers)</h3>
+    <p>Add or remove streams and teachers below. Every teacher visiting this site can edit this section.</p>
+</div>
+""", unsafe_allow_html=True)
+
+# ---------- STREAMS EDITOR ----------
+st.subheader("📋 Streams")
+stream_col1, stream_col2 = st.columns([3, 1])
+with stream_col2:
+    if st.button("➕ Add Stream", key="main_add_stream", use_container_width=True):
+        idx = len(st.session_state.streams)
+        default_name = f"Stream {chr(65 + (idx % 26)) if idx < 26 else idx + 1}"
+        st.session_state.streams.append({"name": default_name})
+        st.rerun()
+
+# Render each stream row
+for i, stream in enumerate(st.session_state.streams):
+    c1, c2 = st.columns([4, 1])
+    with c1:
+        stream["name"] = st.text_input(
+            f"Stream {i + 1} name",
+            value=stream["name"],
+            key=f"main_stream_name_{i}",
+            placeholder="Enter stream name"
+        )
+    with c2:
+        st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+        if st.button(f"🗑️ Remove", key=f"main_remove_stream_{i}", use_container_width=True):
+            if len(st.session_state.streams) > 1:
+                st.session_state.streams.pop(i)
+                st.rerun()
+            else:
+                st.warning("At least 1 stream is required.")
+
+# ---------- TEACHERS EDITOR ----------
+st.subheader("🧑‍🏫 Teachers")
+teacher_col1, teacher_col2 = st.columns([3, 1])
+with teacher_col2:
+    if st.button("➕ Add Teacher", key="main_add_teacher", use_container_width=True):
+        idx = len(st.session_state.teachers)
+        st.session_state.teachers.append(f"Teacher {idx + 1}")
+        st.rerun()
+
+for i, teacher in enumerate(st.session_state.teachers):
+    c1, c2 = st.columns([4, 1])
+    with c1:
+        st.session_state.teachers[i] = st.text_input(
+            f"Teacher {i + 1}",
+            value=teacher,
+            key=f"main_teacher_{i}",
+            placeholder="Enter teacher name"
+        )
+    with c2:
+        st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+        if st.button(f"🗑️ Remove", key=f"main_remove_teacher_{i}", use_container_width=True):
+            if len(st.session_state.teachers) > 1:
+                st.session_state.teachers.pop(i)
+                st.rerun()
+            else:
+                st.warning("At least 1 teacher is required.")
+
+# ---------- LIVE LISTS & VALIDATION ----------
+stream_names = [s["name"].strip() for s in st.session_state.streams if s["name"].strip()]
+teacher_list = [t.strip() for t in st.session_state.teachers if t.strip()]
+num_streams = len(stream_names)
+
+st.info(f"📊 **{num_streams}** stream(s) configured • **{len(teacher_list)}** teacher(s) available")
+
+if len(set(stream_names)) != len(stream_names):
+    st.error("⚠️ Stream names must be unique.")
+if num_streams < 1:
+    st.error("⚠️ At least one stream is required.")
+if len(teacher_list) < num_streams:
+    st.warning(
+        f"⚠️ You have {num_streams} stream(s) but only {len(teacher_list)} teacher(s). "
+        "Some streams will be marked 'Not Assigned'. Add more teachers above to fix this."
+    )
 
 # ==================== MAIN PAGE: DATA INPUT ====================
 st.header("📊 Student Data Input")
@@ -413,7 +451,10 @@ with st.expander("❓ Frequently Asked Questions"):
     A: The tool handles up to 5,000 students without performance issues.
 
     **Q: Can I customize stream names?**
-    A: Yes! Use the sidebar to add/remove streams and name them anything.
+    A: Yes! Use the **Streams & Teachers Setup** panel at the top of the page.
+
+    **Q: Can I add or remove teachers?**
+    A: Yes! Every teacher visiting the site can add/remove streams and teachers in the setup panel.
 
     **Q: Does it work on mobile?**
     A: Yes, the tool is fully responsive and works on all devices.
@@ -441,7 +482,6 @@ with st.expander("📧 Need Help? Contact Support"):
         email = st.text_input("Your Email")
         message = st.text_area("Message")
         submitted = st.form_submit_button("Send")
-
         if submitted:
             if email and message:
                 try:
@@ -449,9 +489,7 @@ with st.expander("📧 Need Help? Contact Support"):
                     if not os.path.exists(data_dir):
                         os.makedirs(data_dir)
                     support_data = pd.DataFrame({
-                        'Email': [email],
-                        'Message': [message],
-                        'Date': [pd.Timestamp.now()]
+                        'Email': [email], 'Message': [message], 'Date': [pd.Timestamp.now()]
                     })
                     csv_path = os.path.join(data_dir, 'support_requests.csv')
                     try:
@@ -479,9 +517,7 @@ if uploaded_file is not None:
             if not all(col in df.columns for col in required_cols):
                 st.error(f"Error: Excel file must contain these exact columns: {', '.join(required_cols)}")
             elif len(set(stream_names)) != len(stream_names):
-                st.error("Error: Stream names must be unique. Please fix them in the sidebar.")
-            elif len(teacher_list) < num_streams:
-                st.error(f"Error: You configured {num_streams} stream(s) but only provided {len(teacher_list)} teacher(s). Please assign a teacher to every stream in the sidebar.")
+                st.error("Error: Stream names must be unique.")
             elif num_streams < 1:
                 st.error("Error: At least one stream is required.")
             else:
@@ -499,15 +535,20 @@ if uploaded_file is not None:
                         tuple(teacher_list)
                     )
 
-                # Teacher assignment: use the teacher configured for each stream
-                teacher_mapping = {s["name"].strip(): s["teacher"].strip() for s in st.session_state.streams if s["name"].strip()}
+                # Assign teachers to streams. If enough teachers, assign one per stream;
+                # otherwise assign what we have and mark the rest "Not Assigned".
+                teacher_mapping = {}
+                for i, stream in enumerate(stream_names):
+                    if i < len(teacher_list):
+                        teacher_mapping[stream] = teacher_list[i]
+                    else:
+                        teacher_mapping[stream] = "Not Assigned"
 
                 summary_data = []
                 final_streams_dfs = {}
 
                 for stream in stream_names:
                     stream_students = pd.DataFrame(assigned_data[stream])
-
                     if not stream_students.empty:
                         stream_students = stream_students.sort_values(by='Name')
                         final_streams_dfs[stream] = stream_students
