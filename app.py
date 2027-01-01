@@ -147,7 +147,14 @@ def optimise(data,k,seed=2027,restarts=12,iterations=40000):
     assigned={}
     rows=[]
     for s,name in enumerate(names):
-        part=data.loc[a==s].copy().sort_values(["Name","Student ID"],kind="stable").reset_index(drop=True)
+        part=data.loc[a==s].copy()
+        # Competition ranking: equal marks share the same position (1, 1, 3).
+        # Learners are displayed from highest to lowest score.
+        part["Position"]=part["Academic Score"].rank(method="min",ascending=False).astype(int)
+        part=part.sort_values(
+            ["Position","Name","Student ID"],
+            kind="stable"
+        ).reset_index(drop=True)
         assigned[name]=part
         rows.append({"Stream":name,"Learners":len(part),"Boys":int((part.Gender=="M").sum()),
           "Girls":int((part.Gender=="F").sum()),"Unknown Gender":int((part.Gender=="Unknown").sum()),
@@ -176,6 +183,7 @@ def export_xlsx(assigned,summary,school,grade,teachers,metrics):
         for stream,part in assigned.items():
             out=part.drop(columns=["_row"],errors="ignore").copy()
             out.insert(0,"No.",np.arange(1,len(out)+1))
+            # Position is the academic rank; No. is only the row serial number.
             out["Class Teacher"]=teachers.get(stream,"Not Assigned")
             out["Assigned Stream"]=stream
             out.to_excel(w,sheet_name=stream[:31],index=False,startrow=4)
@@ -289,7 +297,12 @@ if up is not None:
             st.caption("Gender and boarding counts are fixed by category quotas during score optimisation. Exact zero variance is not mathematically guaranteed.")
             st.subheader("Individual stream lists")
             for nm,part in r["assigned"].items():
+                top_score=part["Academic Score"].max()
+                last_score=part["Academic Score"].min()
+                top_names=", ".join(part.loc[part["Academic Score"]==top_score,"Name"].astype(str).tolist())
+                last_names=", ".join(part.loc[part["Academic Score"]==last_score,"Name"].astype(str).tolist())
                 with st.expander(f'{nm} | Mean {part["Academic Score"].mean():.4f} | {len(part)} learners'):
+                    st.caption(f"Position 1: {top_names} ({top_score:g} marks) | Last position: {int(part['Position'].max())} — {last_names} ({last_score:g} marks)")
                     st.dataframe(part.drop(columns="_row"),use_container_width=True,hide_index=True)
             payload=export_xlsx(r["assigned"],summary,r["school"],r["grade"],r["teachers"],m)
             st.download_button("📥 Download complete reshuffling workbook",payload,
